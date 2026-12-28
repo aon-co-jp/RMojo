@@ -1,0 +1,16 @@
+[package]
+name = "rnextio"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+compio = { version = "0.19", features = ["net","time"] }
+core_affinity = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread","sync","macros","net","time"] }
+hyper = { version = "1", features = ["http1","http2","client","server"] }
+hyper-util = { version = "0.1",features = ["tokio"] }
+http-body-util = "0.1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio"] }
+
+
+

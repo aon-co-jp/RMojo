@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NativeModule {
+    Memory,
     Python,
     RFastApi,
     RFaRea,
@@ -19,6 +20,7 @@ pub(super) fn bindings(stmt: &Stmt) -> R<Vec<(String, NativeModule)>> {
                 .map(|a| {
                     let module = match a.name.as_str() {
                         "rfastapi" => NativeModule::RFastApi,
+                        "rmem" => NativeModule::Memory,
                         "rfarea" => NativeModule::RFaRea,
                         _ => {
                             return Err(format!(
@@ -60,6 +62,7 @@ pub(super) fn bindings(stmt: &Stmt) -> R<Vec<(String, NativeModule)>> {
 impl NativeModule {
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::Memory => "rmem",
             Self::Python => "std.python.Python",
             Self::RFastApi => "rfastapi",
             Self::RFaRea => "rfarea",

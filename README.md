@@ -990,3 +990,73 @@ rmojo run --write-file out/message.txt save.mojo
 - build (run 51728196462), FreeBSD (51728725153, 24 tests passed) and updater-e2e (51728728932, 0.0.1 → 0.4.4) succeeded.
 - auto-repair: reports "Nothing to repair." for a successful run (51728732586). For a build still in progress it waited for completion and reported the same (51728840796).
 - Not verified: the re-run and issue-creation branches cannot be forced on real Actions; they are covered only by the fake-`gh` tests.
+
+## Fast integer execution and native bindings
+
+RMojo folds checked integer constants in typed functions. A nonnegative unit-step range with just an integer accumulator adding the loop index can use an arithmetic sum when the step budget and overflow checks allow it. Timed calls retain the original loop. No new syntax is required.
+
+Use rmojo::IntFunction for repeated integer calls from Rust. The separate ffi/Cargo.toml crate exports rmojo_compile, rmojo_call and rmojo_free. Build it on the same platform as the caller. Use trusted source only. A module with top-level statements executes those statements on every call. The native interface accepts up to 65536 UTF-8 bytes, 32 signed 64-bit arguments and one signed 64-bit result. Keep up to 64 handles per OS thread and release them on that thread. Native callers must supply valid pointers. These limits do not isolate untrusted code. Enable PHP FFI only for trusted CLI scripts.
+
+```sh
+cargo test --locked --no-default-features --test fast_int --test api
+cargo run --locked --no-default-features --example embed
+cargo build --manifest-path ffi/Cargo.toml --release --locked
+python bindings/check.py
+ruby bindings/check.rb
+php -d ffi.enable=true bindings/check.php
+```
+
+```powershell
+$env:Path="$PWD/ffi/target/release;"+$env:Path
+dotnet fsi bindings/check.fsx
+```
+
+```python
+from bindings.rmojo import Function
+with Function("def double(x: int) -> int:\n    return x * 2\n", "double", 1) as double:
+    print(double(21))
+```
+
+```php
+<?php
+require 'bindings/RMojo.php';
+$total = RMojo::loadFile('examples/math.rmojo', 'total', 1);
+try { echo $total(10); } finally { $total->close(); }
+```
+
+```ruby
+require_relative 'bindings/rmojo'
+RMojo.load_file('examples/math.rmojo', 'total', 1) { |f| puts f.call(10) }
+```
+
+## Media playout in Rust
+
+Use rmojo::media or link the standalone media/Cargo.toml crate. Playout::tick consumes 120 stereo f32 frames at 48 kHz per callback. Supply 968-byte packets with a little-endian u64 sequence and interleaved little-endian samples through Audio::push. Use authenticated transport beyond loopback. LocalReceiver is for connected loopback UDP only. Keep transport work off the playback thread.
+
+Playout::new(0, 8, 3, 8) adds 7.5 ms of initial silence. On loss, the last sample fades to silence over 48 frames. The next valid block fades in. Queue decoded video handles with presentation timestamps in microseconds relative to audio start. None from tick means hold the previous image. The host handles decoding and display. The jitter test separately delays every fifth audio or video packet by three respective periods. Three periods cost 7.5 ms for audio or about 50 ms for 60 fps video. The timing example excludes device latency, decoding, display and WAN transport.
+
+```sh
+cargo test --release --locked --manifest-path media/Cargo.toml -- --nocapture
+cargo run --release --locked --manifest-path media/Cargo.toml --example timing
+```
+
+## Bundled Rust libraries
+
+Cargo builds vendor/RNextCore and vendor/RMojo-Memory with RMojo. The default next-io feature adds vendor/RNextIO. Use rmojo::rnextcore, rmojo::rmem and rmojo::rnextio in Rust. The three independent checkouts are only needed for python scripts/sync_next.py (verify) or python scripts/sync_next.py --update (refresh). The existing ../open-cpu prerequisite remains.
+
+In .rmojo, import rmem binds the compiled module without loading a memory DLL. Each VM releases its remaining handles on exit. The shared store allows 20,000,000 bytes per buffer, 64 MiB total and 4096 handles. Errors are -2 for handles, -3 for bounds, -4 for memcpy overlap and -5 for capacity. A memcmp result of -1 is valid. Use memmove for overlap. Keep mutex-backed memory calls off audio callbacks. import_cost compares precompiled constant functions with and without a module-level import. Timing includes VM setup and excludes parsing and memory operations.
+
+```sh
+cargo run --locked -- run examples/memory.rmojo
+cargo test --locked --test memory --test bundled_next
+cargo run --release --locked --no-default-features --example import_cost
+```
+
+```python
+import rmem
+h = rmem.alloc(4)
+if h > 0:
+    rmem.write_u32_le(h, 0, 305419896)
+    print(rmem.read_u32_le(h, 0))
+    rmem.free(h)
+```

@@ -974,3 +974,73 @@ rmojo run --write-file out/message.txt save.mojo
 - build (run 51728196462)、FreeBSD (51728725153、テスト24件成功)、updater-e2e (51728728932、0.0.1 → 0.4.4) は成功。
 - auto-repair: 成功した実行が対象なら "Nothing to repair." (51728732586)。進行中の build が対象なら完了まで待ってから同じ結果 (51728840796)。
 - 未確認: 再実行・issue 作成の分岐は実機では起こせず、偽の `gh` での確認のみ。
+
+## 整数処理の高速化と他言語からの呼び出し
+
+型付き関数の整数定数式を桁あふれの確認付きで事前計算します。開始値が非負、刻みが1で、添字を別の整数変数に加算するだけの range は、実行予算と桁あふれの条件を満たせば等差数列の公式で計算します。時間制限付きの呼び出しは元のループを使います。新しい構文は不要です。
+
+Rust から整数関数を繰り返し使うには rmojo::IntFunction を利用します。別クレート ffi/Cargo.toml が rmojo_compile、rmojo_call、rmojo_free を公開します。呼び出し側と同じ環境でビルドし、信頼できるソースだけを渡してください。モジュール直下の文は毎回実行します。入力は UTF-8 で最大65536バイト、引数は符号付き64ビット整数32個まで、戻り値は同型の整数1個です。OS スレッドごとに最大64件のハンドルを保持し、同じスレッドで解放してください。ネイティブ呼び出しでは有効なポインターが必要です。これらの制限だけでは未知のコードを隔離できません。PHP FFI は信頼できる CLI スクリプトだけで有効にしてください。
+
+```sh
+cargo test --locked --no-default-features --test fast_int --test api
+cargo run --locked --no-default-features --example embed
+cargo build --manifest-path ffi/Cargo.toml --release --locked
+python bindings/check.py
+ruby bindings/check.rb
+php -d ffi.enable=true bindings/check.php
+```
+
+```powershell
+$env:Path="$PWD/ffi/target/release;"+$env:Path
+dotnet fsi bindings/check.fsx
+```
+
+```python
+from bindings.rmojo import Function
+with Function("def double(x: int) -> int:\n    return x * 2\n", "double", 1) as double:
+    print(double(21))
+```
+
+```php
+<?php
+require 'bindings/RMojo.php';
+$total = RMojo::loadFile('examples/math.rmojo', 'total', 1);
+try { echo $total(10); } finally { $total->close(); }
+```
+
+```ruby
+require_relative 'bindings/rmojo'
+RMojo.load_file('examples/math.rmojo', 'total', 1) { |f| puts f.call(10) }
+```
+
+## Rust での音声・映像再生処理
+
+rmojo::media または独立した media/Cargo.toml クレートを使います。Playout::tick は呼び出しごとに 48 kHz のステレオ f32 を120フレーム処理します。Audio::push にリトルエンディアンの u64 連番と左右交互の同順序のサンプルからなる968バイトのパケットを渡します。外部通信には認証済みの通信路を使います。LocalReceiver は接続済みのループバック UDP 専用です。通信は再生スレッドから分離します。
+
+Playout::new(0, 8, 3, 8) は開始時に7.5ミリ秒の無音を挿入します。欠損時は直前の値から48フレームかけて無音に近づけ、復帰時は徐々に音量を戻します。復号済み映像のハンドルには音声開始を原点とするマイクロ秒の表示時刻を指定します。tick が None を返したら直前の画像を維持します。復号と画面表示は呼び出し側で行います。揺らぎ試験では音声と映像を個別に扱い、5個に1個をそれぞれ3周期遅らせます。3周期の先読みは音声では7.5ミリ秒、60 fps の映像では約50ミリ秒です。測定例は機器の遅延、復号、画面表示、広域通信を含みません。
+
+```sh
+cargo test --release --locked --manifest-path media/Cargo.toml -- --nocapture
+cargo run --release --locked --manifest-path media/Cargo.toml --example timing
+```
+
+## 同梱の Rust ライブラリ
+
+vendor/RNextCore と vendor/RMojo-Memory を RMojo と一緒にビルドします。既定の next-io 機能では vendor/RNextIO も加わります。Rust からは rmojo::rnextcore、rmojo::rmem、rmojo::rnextio を使います。3つの独立リポジトリは python scripts/sync_next.py による照合、または python scripts/sync_next.py --update による更新時だけ必要です。従来の ../open-cpu は引き続き必要です。
+
+.rmojo の import rmem は外部のメモリ操作 DLL を読み込まずに組み込み機能に名前を付けます。実行終了時に未解放のハンドルを自動解放します。上限はバッファ単体20,000,000バイト、合計64 MiB、4096ハンドルです。無効なハンドルは -2、範囲外は -3、memcpy の重なりは -4、容量超過は -5 です。memcmp の -1 は正常な比較結果です。重なる範囲には memmove を使います。ミューテックスを使うため音声コールバックでの使用は避けてください。import_cost は定数を返す事前コンパイル済み関数でモジュール直下の import の有無を比較します。実行系の初期化を含み、構文解析とメモリ操作は含みません。
+
+```sh
+cargo run --locked -- run examples/memory.rmojo
+cargo test --locked --test memory --test bundled_next
+cargo run --release --locked --no-default-features --example import_cost
+```
+
+```python
+import rmem
+h = rmem.alloc(4)
+if h > 0:
+    rmem.write_u32_le(h, 0, 305419896)
+    print(rmem.read_u32_le(h, 0))
+    rmem.free(h)
+```

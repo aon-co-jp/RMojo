@@ -1017,6 +1017,18 @@ struct IFunc {
 }
 
 fn mk_bin(op: Bop, a: IE, b: IE) -> IE {
+    if let (IE::C(x), IE::C(y)) = (&a, &b) {
+        // Keep errors in the original control flow, including unreachable code.
+        let folded = match op {
+            Bop::Add => x.checked_add(*y),
+            Bop::Sub => x.checked_sub(*y),
+            Bop::Mul => x.checked_mul(*y),
+            _ => None,
+        };
+        if let Some(n) = folded {
+            return IE::C(n);
+        }
+    }
     match (a, b) {
         (IE::L(x), IE::C(c)) => IE::BinLC(op, x, c),
         (IE::L(x), IE::L(y)) => IE::BinLL(op, x, y),
@@ -1408,6 +1420,27 @@ impl<'p> IVm<'p> {
                     if st == 0 {
                         return Err("ValueError: range() arg 3 must not be zero".into());
                     }
+                    // Optimize a monotone integer sum. Preserve final index, fuel and
+                    // overflow ordering. Timed calls retain per-step checks.
+                    if let [IS::Set(dst, IE::BinLL(Bop::Add, lhs, rhs))] = b.as_slice() {
+                        if dst == lhs
+                            && rhs == t
+                            && dst != t
+                            && st == 1
+                            && i >= 0
+                            && i < end
+                            && self.fuel >= (end - i) as u64
+                            && DEADLINE.with(|d| d.get().is_none())
+                        {
+                            let count = end - i;
+                            if let Some(value) = rnextcore::range_sum(self.stack[base + *dst], i, end) {
+                                self.stack[base + *dst] = value;
+                                self.stack[base + *t] = end - 1;
+                                self.fuel -= count as u64;
+                                continue;
+                            }
+                        }
+                    }
                     while (st > 0 && i < end) || (st < 0 && i > end) {
                         self.fuel = self.fuel.checked_sub(1).ok_or_else(|| Er::from("LimitError: step limit exceeded"))?; check_deadline()?;
                         self.stack[base + *t] = i;
@@ -1443,6 +1476,7 @@ enum Flow {
 type Writer<'a> = &'a dyn Fn(&str, &str, &str) -> Result<(), String>;
 
 struct Vm<'p> {
+    memory: memory::Handles,
     writer: Option<Writer<'p>>,
     files: HashMap<String, Rc<String>>,
     p: &'p Program,
@@ -2220,6 +2254,9 @@ impl<'p> Vm<'p> {
                     let mut vals = Vec::new();
                     for a in args.iter() {
                         vals.push(self.eval(a, base)?);
+                    }
+                    if matches!(ov, V::Module(NativeModule::Memory)) {
+                        return self.memory.call(name, &vals);
                     }
                     return builtin_method(&ov, name, vals);
                 }
@@ -3205,7 +3242,7 @@ fn builtin_method(o: &V, name: &str, a: Vec<V>) -> R<V> {
 
 fn run_source_inner(src: &str, files: HashMap<String, Rc<String>>, writer: Option<Writer<'_>>) -> R<()> {
     let prog = compile(src)?;
-    let mut vm = Vm { writer, files, p: &prog, globals: vec![V::N; prog.nglobals], depth: 0, stack: Vec::new(), brk: false, cur: String::new(), out: std::io::BufWriter::new(std::io::stdout()), fuel: u64::MAX };
+    let mut vm = Vm { memory: memory::Handles::default(), writer, files, p: &prog, globals: vec![V::N; prog.nglobals], depth: 0, stack: Vec::new(), brk: false, cur: String::new(), out: std::io::BufWriter::new(std::io::stdout()), fuel: u64::MAX };
     let r = vm.exec_block(&prog.main_body, 0).map(|_| ());
     let r = r.and_then(|_| match prog.entry {
         Some(fi) => {
@@ -3257,7 +3294,7 @@ impl CompiledProgram {
         DEADLINE.with(|d| d.set(lim.max_ms.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms))));
         let _reset = DeadlineReset;
         let fi = *p.names.get(name).ok_or_else(|| format!("NameError: no function {name}"))?;
-        let mut vm = Vm { writer: None, files: HashMap::new(), p, globals: vec![V::N; p.nglobals], depth: 0, stack: Vec::new(), brk: false, cur: String::new(), out: std::io::BufWriter::new(std::io::stdout()), fuel: lim.max_steps };
+        let mut vm = Vm { memory: memory::Handles::default(), writer: None, files: HashMap::new(), p, globals: vec![V::N; p.nglobals], depth: 0, stack: Vec::new(), brk: false, cur: String::new(), out: std::io::BufWriter::new(std::io::stdout()), fuel: lim.max_steps };
         vm.exec_block(&p.main_body, 0).map_err(|e| e.to_string())?;
         let vals = args
             .iter()
@@ -3353,3 +3390,12 @@ impl Drop for DeadlineReset {
         DEADLINE.with(|d| d.set(None));
     }
 }
+
+mod int_function;
+mod memory;
+pub use rmojo_memory as rmem;
+pub use int_function::IntFunction;
+pub use rmojo_media as media;
+pub use rnextcore;
+#[cfg(feature = "next-io")]
+pub use rnextio;

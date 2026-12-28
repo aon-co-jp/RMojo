@@ -1,0 +1,7 @@
+def total(n: int) -> int:
+    s = 0
+    for i in range(n):
+        s += i
+    return s
+
+print(total(1000000))

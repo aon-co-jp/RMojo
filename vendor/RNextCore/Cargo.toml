@@ -1,0 +1,6 @@
+[package]
+name = "rnextcore"
+version = "0.1.0"
+edition = "2021"
+description = "Checked integer reductions and bounded buffer reuse"
+
