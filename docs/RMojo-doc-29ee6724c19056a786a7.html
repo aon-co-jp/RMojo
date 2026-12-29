@@ -1079,4 +1079,9 @@ def main() raises:
 <li>auto-repair: reports &quot;Nothing to repair.&quot; for a successful run (51728732586). For a build still in progress it waited for completion and reported the same (51728840796).</li>
 <li>Not verified: the re-run and issue-creation branches cannot be forced on real Actions; they are covered only by the fake-<code>gh</code> tests.</li>
 </ul>
+<h2>2026-12-29 関数を値として使う / Functions as values</h2>
+<ul>
+<li>日本語: aruaru-llm の振り分けプログラムの実行テストで見つかった不足を修正。関数を変数・引数・属性に入れて呼べる。既存テストとの差0。残り: メソッドのキーワード引数、自作モジュールの import、<code>itertools</code>・<code>time</code>。</li>
+<li>English: fixed a gap found by running the aruaru-llm dispatcher: functions can be stored in variables, parameters and attributes and called. No differences in existing tests. Open: keyword arguments on methods, importing local modules, <code>itertools</code> and <code>time</code>.</li>
+</ul>
 </main></body></html>
