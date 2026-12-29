@@ -51,6 +51,8 @@ const MAX_DEPTH: usize = 20_000;
 #[derive(Clone, Debug)]
 enum V {
     Module(NativeModule),
+    /// A top-level function used as a value.
+    Fn(usize),
     I(i64),
     F(f64),
     B(bool),
@@ -239,6 +241,9 @@ fn cexpr(e: &Expr, sc: &mut Scope) -> R<E> {
                 // Python compatibility: the program being run is always the main module.
                 return Ok(E::Const(V::S(Rc::new("__main__".to_string()))));
             }
+            if let Some(&fi) = sc.funcs.get(id) {
+                return Ok(E::Const(V::Fn(fi)));
+            }
             return Err(format!("name '{id}' is not defined").into());
         }
         Expr::BinOp(b) => {
@@ -283,6 +288,9 @@ fn cexpr(e: &Expr, sc: &mut Scope) -> R<E> {
                     ast::CmpOp::LtE => Cop::Le,
                     ast::CmpOp::Gt => Cop::Gt,
                     ast::CmpOp::GtE => Cop::Ge,
+                    // `x is None` / `x is not None` (identity with other values stays unsupported)
+                    ast::CmpOp::Is if matches!(r, Expr::Constant(k) if matches!(k.value, Constant::None)) => Cop::Eq,
+                    ast::CmpOp::IsNot if matches!(r, Expr::Constant(k) if matches!(k.value, Constant::None)) => Cop::Ne,
                     _ => return Err("unsupported comparison".into()),
                 };
                 rest.push((o, cexpr(r, sc)?));
@@ -469,6 +477,13 @@ fn cexpr(e: &Expr, sc: &mut Scope) -> R<E> {
             }
             if let Some(&fi) = sc.funcs.get(name) {
                 return Ok(E::Call(fi, args));
+            }
+            // A variable or parameter holding a function: call its value.
+            let is_local = sc.locals.as_ref().is_some_and(|l| l.contains_key(name));
+            if is_local || sc.globals.contains_key(name) {
+                let mut all = vec![cexpr(&c.func, sc)?];
+                all.extend(args);
+                return Ok(E::Builtin("__callv", all));
             }
             let b: &'static str = match name {
                 "print" => "print",
@@ -1568,6 +1583,7 @@ fn show(v: &V) -> String {
         V::O(_) => "<object>".into(),
         V::L(_) | V::D(_) | V::Z(_) | V::X(_) | V::T(_) => repr(v),
         V::Module(m) => format!("<module {}>", m.name()),
+        V::Fn(_) => "<function>".into(),
         V::N => "None".into(),
     }
 }
@@ -1660,6 +1676,7 @@ fn format_spec(v: &V, spec: &str) -> R<String> {
 
 fn truthy(v: &V) -> bool {
     match v {
+        V::Fn(_) => true,
         V::I(i) => *i != 0,
         V::F(f) => *f != 0.0,
         V::B(b) => *b,
@@ -1966,6 +1983,25 @@ fn compare(op: Cop, a: &V, b: &V) -> R<bool> {
             Cop::Ge => x >= y,
         });
     }
+    // Tuples and lists order item by item, like Python.
+    if matches!(op, Cop::Lt | Cop::Le | Cop::Gt | Cop::Ge) {
+        let pair = match (a, b) {
+            (V::T(x), V::T(y)) => Some((x.to_vec(), y.to_vec())),
+            (V::L(x), V::L(y)) => Some((x.borrow().clone(), y.borrow().clone())),
+            _ => None,
+        };
+        if let Some((x, y)) = pair {
+            return match x.iter().zip(y.iter()).find(|(p, q)| !veq(p, q)) {
+                Some((p, q)) => compare(op, p, q),
+                None => Ok(match op {
+                    Cop::Lt => x.len() < y.len(),
+                    Cop::Le => x.len() <= y.len(),
+                    Cop::Gt => x.len() > y.len(),
+                    _ => x.len() >= y.len(),
+                }),
+            };
+        }
+    }
     let seq_eq = match (a, b) {
         (V::T(x), V::T(y)) => Some(x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| veq(p, q))),
         (V::L(x), V::L(y)) => Some({
@@ -2224,8 +2260,15 @@ impl<'p> Vm<'p> {
                     return builtin_method(&ov, name, vals);
                 }
                 let V::O(ob) = &ov else { return Err(format!("AttributeError: no method '{name}'").into()) };
-                let fi = *self.p.classes[ob.cls].methods.get(name).ok_or_else(|| format!("AttributeError: no method '{name}'"))?;
-                let mut all = vec![ov.clone()];
+                let class = &self.p.classes[ob.cls];
+                let (fi, mut all) = match class.methods.get(name) {
+                    Some(&fi) => (fi, vec![ov.clone()]),
+                    // a field holding a function: self.now()
+                    None => match class.fields.iter().position(|f| f == name).map(|i| ob.f.borrow()[i].clone()) {
+                        Some(V::Fn(fi)) => (fi, vec![]),
+                        _ => return Err(format!("AttributeError: no method '{name}'").into()),
+                    },
+                };
                 for a in args.iter() {
                     all.push(self.eval(a, base)?);
                 }
@@ -2467,6 +2510,16 @@ impl<'p> Vm<'p> {
                 return self.index_value(ov, iv);
             }
             E::List(..) | E::Dict(..) | E::Tuple(..) | E::Slice(..) | E::Comp(..) | E::Fmt(..) | E::Concat(..) | E::ToDict(..) | E::ToSet(..) | E::In(..) | E::Attr(..) | E::New(..) | E::Method(..) => return self.eval_cold(e, base),
+            E::Builtin("__callv", args) => {
+                let V::Fn(fi) = self.eval(&args[0], base)? else {
+                    return Err("TypeError: object is not callable".into());
+                };
+                let mut vals = Vec::with_capacity(args.len() - 1);
+                for a in &args[1..] {
+                    vals.push(self.eval(a, base)?);
+                }
+                self.call_values(fi, vals)?
+            }
             E::Builtin(name, args) => {
                 let vals = args.iter().map(|a| self.eval(a, base)).collect::<R<Vec<_>>>()?;
                 self.builtin(name, vals)?
@@ -2679,8 +2732,18 @@ impl<'p> Vm<'p> {
                 if a.is_empty() {
                     return Err(format!("TypeError: {name}() expected arguments").into());
                 }
-                let mut best = a[0].clone();
-                for v in &a[1..] {
+                // one argument: the smallest or largest item of that collection
+                let items: Vec<V> = match (a.len(), &a[0]) {
+                    (1, V::L(l)) => l.borrow().clone(),
+                    (1, V::T(t)) => t.to_vec(),
+                    (1, V::Z(z)) => z.borrow().clone(),
+                    _ => a.to_vec(),
+                };
+                let Some(first) = items.first() else {
+                    return Err(format!("ValueError: {name}() arg is an empty sequence").into());
+                };
+                let mut best = first.clone();
+                for v in &items[1..] {
                     let better = if name == "min" { compare(Cop::Lt, v, &best)? } else { compare(Cop::Gt, v, &best)? };
                     if better {
                         best = v.clone();
