@@ -971,3 +971,7 @@ rmojo run --write-file out/message.txt save.mojo
 - build (run 51728196462), FreeBSD (51728725153, 24 tests passed) and updater-e2e (51728728932, 0.0.1 → 0.4.4) succeeded.
 - auto-repair: reports "Nothing to repair." for a successful run (51728732586). For a build still in progress it waited for completion and reported the same (51728840796).
 - Not verified: the re-run and issue-creation branches cannot be forced on real Actions; they are covered only by the fake-`gh` tests.
+
+## 2026-12-29 関数を値として使う / Functions as values
+- 日本語: aruaru-llm の振り分けプログラムの実行テストで見つかった不足を修正。関数を変数・引数・属性に入れて呼べる。既存テストとの差0。残り: メソッドのキーワード引数、自作モジュールの import、`itertools`・`time`。
+- English: fixed a gap found by running the aruaru-llm dispatcher: functions can be stored in variables, parameters and attributes and called. No differences in existing tests. Open: keyword arguments on methods, importing local modules, `itertools` and `time`.
